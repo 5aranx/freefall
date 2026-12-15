@@ -3,9 +3,11 @@
 import asyncio
 import json
 import math
+import re
 import struct
+import sys
 import uuid
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict
 from io import BytesIO
 
@@ -19,6 +21,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..redact import redact
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
@@ -27,6 +30,10 @@ from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
+
+
+class LiveStartError(ValueError):
+    """Startup failed and the client has already received a live.state event."""
 
 
 class NoModel:
@@ -331,7 +338,9 @@ class Session:
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "live.start":
-                await self.live_start(d.get("provider"))
+                # Direct callers such as the benchmark still need the exception.
+                with suppress(LiveStartError):
+                    await self.live_start(d.get("provider"))
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -587,24 +596,35 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
-        grounder = None
-        if cfg.grounder:
-            try:
-                grounder = ProviderGrounder(cfg.grounder, cfg)
-            except Exception:
-                grounder = None
-        ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = get_decider(cfg.decider, cfg)
-        elements = self.elements if self.target_app and not self.local else None
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
-        agent = LiveAgent(self, backend, resolver, decider)
+        if provider is not None and not isinstance(provider, str):
+            raise ValueError("invalid live provider")
+        spec = provider or cfg.live_provider
+        backend = None
         try:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+            grounder = None
+            if cfg.grounder:
+                try:
+                    grounder = ProviderGrounder(cfg.grounder, cfg)
+                except Exception:
+                    grounder = None
+            ax = self.ax_query if "ax.query" in self.capabilities else None
+            decider = get_decider(cfg.decider, cfg)
+            elements = self.elements if self.target_app and not self.local else None
+            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+            agent = LiveAgent(self, backend, resolver, decider)
             await agent.start()
-        except Exception:
-            await backend.close()
-            await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
-            raise ValueError("live session failed to start")
+        except Exception as exc:
+            # Proxy URLs in connection errors can contain user:password.
+            detail = re.sub(r"://[^/\s]+@", "://[redacted]@", str(exc))
+            reason = " ".join(redact(f"{type(exc).__name__}: {detail}").split())[:300]
+            print(f"Live startup failed: {reason}", file=sys.stderr, flush=True)
+            if backend is not None:
+                with suppress(Exception):  # keep the original startup error
+                    await backend.close()
+            name = backend.name if backend is not None else spec
+            await self.emit("live.state", on=False, provider=redact(name), error=reason)
+            raise LiveStartError(reason) from None
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)

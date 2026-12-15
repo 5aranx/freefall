@@ -477,3 +477,52 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_live_missing_key_keeps_session_available_for_retry(monkeypatch, capsys):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        try:
+            spec = "gemini-live:gemini-4-live"
+            await s.receive(json.dumps({"type": "live.start", "data": {"provider": spec}}))
+            assert s.live is None
+            event = s.emit.await_args
+            assert event.args == ("live.state",) and event.kwargs["on"] is False
+            assert event.kwargs["provider"] == spec
+            assert "GEMINI_API_KEY" in event.kwargs["error"]
+            await s.receive(json.dumps({"type": "live.start", "data": {}}))
+            assert s.live is not None
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+    assert "GEMINI_API_KEY" in capsys.readouterr().err
+
+
+def test_live_connection_failure_closes_backend_and_redacts_error(monkeypatch, capsys):
+    secret = "synthetic-proxy-token"
+    monkeypatch.setenv("TEST_PROXY_TOKEN", secret)
+    connect = AsyncMock(side_effect=ImportError(f"python-socks required for socks5://user:proxy-pass@localhost\n{secret}"))
+    close = AsyncMock(side_effect=RuntimeError("cleanup failed"))
+    monkeypatch.setattr(FakeLiveBackend, "connect", connect)
+    monkeypatch.setattr(FakeLiveBackend, "close", close)
+
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        try:
+            await s.receive(json.dumps({"type": "live.start", "data": {}}))
+            close.assert_awaited_once()
+            assert s.live is None
+            error = s.emit.await_args.kwargs["error"]
+            assert "python-socks" in error and secret not in error and "proxy-pass" not in error
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+    log = capsys.readouterr().err
+    assert "python-socks" in log and secret not in log and "proxy-pass" not in log
