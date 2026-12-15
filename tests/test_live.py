@@ -760,7 +760,8 @@ def test_live_missing_key_keeps_session_available_for_retry(monkeypatch, capsys)
 def test_live_connection_failure_closes_backend_and_redacts_error(monkeypatch, capsys):
     secret = "synthetic-proxy-token"
     monkeypatch.setenv("TEST_PROXY_TOKEN", secret)
-    connect = AsyncMock(side_effect=ImportError(f"python-socks required for socks5://user:proxy-pass@localhost\n{secret}"))
+    failure = ImportError(f"python-socks required for socks5://user:proxy-pass@localhost\n{secret}")
+    connect = AsyncMock(side_effect=failure)
     close = AsyncMock(side_effect=RuntimeError("cleanup failed"))
     monkeypatch.setattr(FakeLiveBackend, "connect", connect)
     monkeypatch.setattr(FakeLiveBackend, "close", close)
