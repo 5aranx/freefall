@@ -3,7 +3,6 @@
 import asyncio
 import json
 import math
-import re
 import struct
 import sys
 import unicodedata
@@ -899,9 +898,7 @@ class Session:
             agent = LiveAgent(self, backend, resolver, decider)
             await agent.start()
         except Exception as exc:
-            # Proxy URLs in connection errors can contain user:password.
-            detail = re.sub(r"://[^/\s]+@", "://[redacted]@", str(exc))
-            reason = " ".join(redact(f"{type(exc).__name__}: {detail}").split())[:300]
+            reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
             log(f"Live startup failed: {reason}")
             if backend is not None:
                 with suppress(Exception):  # keep the original startup error
