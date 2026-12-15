@@ -484,7 +484,9 @@ class Session:
             self.fresh_after = None
 
     async def _plan_failure(self, task_id, code, message, detail=None):
-        if detail:
+        # A stuck error can contain arbitrary typed text, even a truncated
+        # command. Credential redaction alone cannot make that safe to echo.
+        if detail and code != "stuck":
             message = f"{message}: {detail}"
         # History, the client and brain.log get the same single-line reason.
         message = " ".join(redact(message).split())[:300]
@@ -520,7 +522,10 @@ class Session:
                     "timeout": "Task exceeded its time limit",
                     "unverified": "Task ended without verification",
                     "stopped": "Task stopped",
+                    "stuck": "Task stuck: repeated actions made no progress",
                 }
+                # For unverified runs, History should explain the failed check
+                # instead of presenting the model's completion claim as fact.
                 detail = result.error or (result.summary if result.status == "stopped" else None)
                 await self._plan_failure(t.id, result.status, messages.get(result.status, "Task failed"), detail)
         self.tasks.done(t.id)

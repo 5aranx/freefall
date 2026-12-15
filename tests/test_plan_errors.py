@@ -54,3 +54,23 @@ def test_failure_scrubs_credentials_before_logging(raised, monkeypatch, capsys):
 def test_normal_outcome_keeps_summary_without_error(status, capsys):
     assert asyncio.run(plan(RunResult(status, summary="hello"))) == ([], ["hello"])
     assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize("line", [
+    'type "private note"', 'type #3 "private note"', 'write "private note"', 'type "truncated',
+])
+def test_stuck_never_repeats_command_text_to_client_history_or_log(line, capsys):
+    # The repeat guard may include raw commands, even cut off mid-argument.
+    detail = f"the same actions ran twice without finishing: click 10 10; {line}"
+    result = RunResult("stuck", summary=line, error=detail)
+    errors, notes = asyncio.run(plan(result))
+    message = "Task stuck: repeated actions made no progress"
+    assert errors == [{"code": "stuck", "message": message}]
+    assert notes == [message]
+    assert capsys.readouterr().err.splitlines() == [message]
+
+
+def test_unverified_history_explains_failure_instead_of_claiming_success():
+    result = RunResult("unverified", summary="Message sent", error="no verification verdict")
+    _, notes = asyncio.run(plan(result))
+    assert notes == ["Task ended without verification: no verification verdict"]
